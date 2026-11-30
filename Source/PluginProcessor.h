@@ -57,7 +57,7 @@ private:
     double currentSampleRate = 44100.0;
     float vu1 = 0.0f, vu2 = 0.0f;   // rectified-average, ~300 ms VU integration
     float lastFilterHp = -1.0f;
-    float lastFilterDip = 999.0f;
+    float lastFilterDip = 999.0f, lastDipFreq = -1.0f, lastDipQ = -1.0f;
     juce::SmoothedValue<float> outputSmoother;
 
     void updateFilters();

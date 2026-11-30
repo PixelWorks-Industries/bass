@@ -29,6 +29,8 @@ juce_add_binary_data(BassSaucenerAssets
         Assets/vu_meter.png
         Assets/panel_background.png
         Assets/knob.png
+        Assets/silver_knob.png
+        Assets/advanced_panel_back.jpg
         Assets/GeistSemiBold.ttf
 )
 

@@ -6,6 +6,7 @@ class KnobLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
     juce::Image knob;
+    bool silver = false;
     void drawRotarySlider(juce::Graphics&, int x, int y, int w, int h, float pos,
                           float startAngle, float endAngle, juce::Slider&) override;
 };
@@ -21,15 +22,21 @@ public:
 
 private:
     BassSaucenerAudioProcessor& processor;
-    KnobLookAndFeel knobLnf;
+    KnobLookAndFeel knobLnf, silverLnf;
+    juce::Image advBack;
     juce::Typeface::Ptr geist;
     juce::Image background, logo, vuFace, knobImage, lampOn, lampOff;
-    juce::Slider drive, distMix, dip, hp, tape, phase, output;
+    juce::Slider drive, distMix, dip, hp, tape, phase, output, pan, sep, dipFreq, dipQ, thresh, vuCal;
+    juce::ComboBox invertBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> invertAttach;
+    juce::TextButton advButton { "ADVANCED  +" };
+    juce::Label invertLabel;
+    bool advOpen = false;
     juce::Label titleLabel;
     juce::ComboBox presetBox;
     juce::TextButton saveButton { "SAVE SLOT" };
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 7> attachments;
-    std::array<juce::Label, 7> labels;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 13> attachments;
+    std::array<juce::Label, 13> labels;
     float vuDb = -20.0f;
     void timerCallback() override;
     void drawKnob(juce::Graphics&, juce::Slider&, const juce::String&);

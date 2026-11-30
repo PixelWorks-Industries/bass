@@ -29,6 +29,22 @@ void KnobLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w, i
     const float size = (float) juce::jmin(w, h) - 6.0f;
     const auto c = juce::Rectangle<float>((float) x, (float) y, (float) w, (float) h).getCentre();
     const float angle = startAngle + pos * (endAngle - startAngle);
+    if (silver && knob.isValid())
+    {
+        // Image face centre ~(255,243); visible knob ~257px wide. The face is rotationally symmetric,
+        // so only a circular crop of it is rotated and the 3/4-view body stays fixed.
+        const float sc = size / 257.0f;
+        g.setColour(juce::Colours::black.withAlpha(0.4f));
+        g.fillEllipse(c.x - size * 0.5f + 2, c.y - size * 0.5f + 5, size, size * 0.96f);
+        auto base = juce::AffineTransform::translation(-255.0f, -243.0f).scaled(sc).translated(c.x, c.y);
+        g.drawImageTransformed(knob, base, false);
+        g.saveState();
+        juce::Path face; face.addEllipse(c.x - 122 * sc, c.y - 118 * sc, 244 * sc, 236 * sc);
+        g.reduceClipRegion(face);
+        g.drawImageTransformed(knob, juce::AffineTransform::translation(-255.0f, -243.0f).rotated(angle).scaled(sc).translated(c.x, c.y), false);
+        g.restoreState();
+        return;
+    }
 
     // soft drop shadow
     g.setColour(juce::Colours::black.withAlpha(0.45f));
@@ -55,8 +71,8 @@ void KnobLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w, i
 
 BassSaucenerAudioProcessorEditor::~BassSaucenerAudioProcessorEditor()
 {
-    presetBox.setLookAndFeel(nullptr); saveButton.setLookAndFeel(nullptr);
-    for (auto* s : { &drive, &distMix, &dip, &hp, &tape, &phase, &output }) s->setLookAndFeel(nullptr);
+    presetBox.setLookAndFeel(nullptr); saveButton.setLookAndFeel(nullptr); invertBox.setLookAndFeel(nullptr); advButton.setLookAndFeel(nullptr);
+    for (auto* s : { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal }) s->setLookAndFeel(nullptr);
 }
 
 BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerAudioProcessor& p)
@@ -69,6 +85,9 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
     lampOn = loadAsset(BinaryData::lamp_on_png, BinaryData::lamp_on_pngSize);
     lampOff = loadAsset(BinaryData::lamp_off_png, BinaryData::lamp_off_pngSize);
     knobLnf.knob = knobImage;
+    silverLnf.knob = loadAsset(BinaryData::silver_knob_png, BinaryData::silver_knob_pngSize);
+    silverLnf.silver = true;
+    advBack = loadAsset(BinaryData::advanced_panel_back_jpg, BinaryData::advanced_panel_back_jpgSize);
     geist = juce::Typeface::createSystemTypefaceFor(BinaryData::GeistSemiBold_ttf, BinaryData::GeistSemiBold_ttfSize);
     auto F = [this](float h) { return juce::Font(juce::FontOptions(geist).withHeight(h)); };
     presetBox.setLookAndFeel(&knobLnf); saveButton.setLookAndFeel(&knobLnf);
@@ -87,9 +106,9 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
         s.setColour(juce::Slider::rotarySliderOutlineColourId, juce::Colours::black);
         addAndMakeVisible(s);
     };
-    std::array<juce::Slider*, 7> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output };
-    const char* ids[] = { "drive", "distMix", "dip", "hp", "tape", "phase", "output" };
-    const char* names[] = { "PREAMP", "DIST MIX", "MUD CUT", "HP CUT", "TAPE SMASH", "SIDE DELAY", "OUTPUT" };
+    std::array<juce::Slider*, 13> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal };
+    const char* ids[] = { "drive", "distMix", "dip", "hp", "tape", "phase", "output", "pan", "sep", "dipFreq", "dipQ", "thresh", "vucal" };
+    const char* names[] = { "PREAMP", "DIST MIX", "MUD CUT", "HP CUT", "TAPE SMASH", "PHASE OFFSET", "OUTPUT", "PAN", "STEREO SEP", "MUD FREQ", "MUD Q", "THRESHOLD", "VU CAL" };
     for (size_t i = 0; i < sliders.size(); ++i)
     {
         setup(*sliders[i]);
@@ -101,11 +120,46 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
         attachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, ids[i], *sliders[i]);
     }
 
+    for (auto* s : { &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal }) s->setLookAndFeel(&silverLnf);
     output.textFromValueFunction = [](double v) {
         return v <= 0.01 ? juce::String("-inf dB") : juce::String(20.0 * std::log10(v / 100.0), 1) + " dB"; };
     output.valueFromTextFunction = [](const juce::String& t) {
         return 100.0 * std::pow(10.0, t.getDoubleValue() / 20.0); };
     output.updateText();
+    phase.textFromValueFunction = [](double v) {
+        return juce::String(std::abs(v), 1) + " ms " + (v > 0.005 ? "L" : v < -0.005 ? "R" : ""); };
+    phase.valueFromTextFunction = [](const juce::String& t) {
+        return t.getDoubleValue() * (t.containsIgnoreCase("r") ? -1.0 : 1.0); };
+    phase.updateText();
+    pan.textFromValueFunction = [](double v) {
+        return v > 0.05 ? juce::String(v, 0) + " R" : v < -0.05 ? juce::String(-v, 0) + " L" : juce::String("C"); };
+    pan.updateText();
+    dipFreq.setTextValueSuffix(" Hz"); thresh.setTextValueSuffix(" %"); vuCal.setTextValueSuffix(" dBFS");
+    sep.setTextValueSuffix(" %"); tape.setTextValueSuffix(" %");
+
+    invertBox.addItemList({ "NONE", "LEFT", "RIGHT" }, 1);
+    invertBox.setLookAndFeel(&knobLnf);
+    invertBox.setColour(juce::ComboBox::backgroundColourId, juce::Colours::black.withAlpha(0.8f));
+    invertBox.setColour(juce::ComboBox::textColourId, cream);
+    invertBox.setColour(juce::ComboBox::outlineColourId, gold);
+    addAndMakeVisible(invertBox);
+    invertAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "invert", invertBox);
+    invertLabel.setText("PHASE INVERT", juce::dontSendNotification);
+    invertLabel.setJustificationType(juce::Justification::centred);
+    invertLabel.setColour(juce::Label::textColourId, cream);
+    invertLabel.setFont(F(11.5f));
+    addAndMakeVisible(invertLabel);
+
+    advButton.setLookAndFeel(&knobLnf);
+    advButton.setColour(juce::TextButton::buttonColourId, juce::Colours::black);
+    advButton.setColour(juce::TextButton::textColourOffId, gold);
+    advButton.onClick = [this]
+    {
+        advOpen = !advOpen;
+        advButton.setButtonText(advOpen ? "ADVANCED  -" : "ADVANCED  +");
+        setSize(1000, advOpen ? 660 : 486);
+    };
+    addAndMakeVisible(advButton);
 
     presetBox.addItem("SAUCE 01", 1);
     presetBox.addItem("USER SLOT 02", 2);
@@ -124,6 +178,7 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
     addAndMakeVisible(saveButton);
 
     setSize(1000, 486);
+    setBufferedToImage(false);
     startTimerHz(30);
 }
 
@@ -132,7 +187,7 @@ void BassSaucenerAudioProcessorEditor::paint(juce::Graphics& g)
     g.fillAll(juce::Colours::black);
     if (background.isValid()) g.drawImage(background, getLocalBounds().toFloat());
     g.setColour(juce::Colours::black.withAlpha(0.55f));
-    g.fillRoundedRectangle(18.0f, 16.0f, 964.0f, 454.0f, 12.0f);
+    g.fillRoundedRectangle(18.0f, 16.0f, 964.0f, (float) getHeight() - 32.0f, 12.0f);
 
     if (logo.isValid()) g.drawImageWithin(logo, 380, 18, 240, 48, juce::RectanglePlacement::centred);
     if (vuFace.isValid())
@@ -172,30 +227,46 @@ void BassSaucenerAudioProcessorEditor::paint(juce::Graphics& g)
     g.setFont(juce::Font(juce::FontOptions(geist).withHeight(11.0f)));
     g.drawText("PEAK", 790, 232, 120, 14, juce::Justification::centred);
 
+    if (getHeight() > 500 && advBack.isValid())
+        g.drawImage(advBack, juce::Rectangle<float>(18.0f, 462.0f, 964.0f, (float) getHeight() - 462.0f - 16.0f));
     g.setColour(gold.withAlpha(0.7f));
-    g.drawRoundedRectangle(22.0f, 12.0f, 956.0f, 460.0f, 10.0f, 1.0f);
+    g.drawRoundedRectangle(22.0f, 12.0f, 956.0f, (float) getHeight() - 26.0f, 10.0f, 1.0f);
 }
 
 void BassSaucenerAudioProcessorEditor::resized()
 {
     presetBox.setBounds(32, 28, 150, 28);
+    advButton.setBounds(192, 28, 120, 28);
     saveButton.setBounds(818, 28, 140, 28);
-    const int y = 356, labelY = 336;
-    const int startX = 32, spacing = 132, knobW = 92;
-    std::array<juce::Slider*, 7> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output };
+    std::array<juce::Slider*, 13> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal };
+    const int knobW = 92;
     for (int i = 0; i < 7; ++i)
     {
-        const int x = startX + i * spacing;
-        sliders[static_cast<size_t>(i)]->setBounds(x, y, knobW, 100);
-        labels[static_cast<size_t>(i)].setBounds(x - 8, labelY, knobW + 16, 18);
+        const int x = 32 + i * 132;
+        sliders[(size_t) i]->setBounds(x, 356, knobW, 100);
+        labels[(size_t) i].setBounds(x - 8, 336, knobW + 16, 18);
     }
+    // advanced row: 6 knobs + phase-invert selector
+    for (int i = 7; i < 13; ++i)
+    {
+        const int x = 32 + (i - 7) * 132;
+        const bool v = advOpen;
+        sliders[(size_t) i]->setVisible(v); labels[(size_t) i].setVisible(v);
+        sliders[(size_t) i]->setBounds(x, 506, knobW, 100);
+        labels[(size_t) i].setBounds(x - 8, 486, knobW + 16, 18);
+    }
+    invertBox.setVisible(advOpen); invertLabel.setVisible(advOpen);
+    invertLabel.setBounds(32 + 6 * 132 - 8, 486, knobW + 16, 18);
+    invertBox.setBounds(32 + 6 * 132, 520, knobW, 28);
 }
 
 void BassSaucenerAudioProcessorEditor::timerCallback()
 {
     const float peak = juce::jmax(processor.outputPeakL.load(), processor.outputPeakR.load());
     // 0 VU = -10 dBFS RMS sine (avg-rectified 0.2847); integration already done in the processor
-    const float db = juce::Decibels::gainToDecibels(processor.vuLevel.load() / 0.2847f, -60.0f);
+    // 0 VU = user-calibrated RMS sine level (VU CAL knob); avg-rectified sine = 0.9003 x RMS
+    const float ref = juce::Decibels::decibelsToGain(processor.parameters.getRawParameterValue("vucal")->load()) * 0.9003f;
+    const float db = juce::Decibels::gainToDecibels(processor.vuLevel.load() / ref, -60.0f);
     const float target = juce::jlimit(-20.0f, 3.5f, db);
     vuDb += (target - vuDb) * 0.5f;   // light smoothing for the 30 fps redraw only
     repaint(250, 80, 500, 250);

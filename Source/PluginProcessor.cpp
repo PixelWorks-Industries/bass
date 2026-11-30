@@ -13,7 +13,14 @@ namespace
         p.add(std::make_unique<APF>("dip", "330 Hz Dip", juce::NormalisableRange<float>(-12.0f, 0.0f, 0.1f), -5.5f));
         p.add(std::make_unique<APF>("hp", "High Pass", juce::NormalisableRange<float>(15.0f, 80.0f, 0.1f), 25.0f));
         p.add(std::make_unique<APF>("tape", "Tape Smash", juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 25.0f));
-        p.add(std::make_unique<APF>("phase", "Side Delay", juce::NormalisableRange<float>(0.0f, 10.0f, 0.01f), 3.7f));
+        p.add(std::make_unique<APF>("phase", "Phase Offset", juce::NormalisableRange<float>(-20.0f, 20.0f, 0.01f), 3.7f));
+        p.add(std::make_unique<APF>("pan", "Pan", juce::NormalisableRange<float>(-100.0f, 100.0f, 0.1f), 0.0f));
+        p.add(std::make_unique<APF>("sep", "Stereo Separation", juce::NormalisableRange<float>(-100.0f, 100.0f, 0.1f), 0.0f));
+        p.add(std::make_unique<juce::AudioParameterChoice>("invert", "Phase Invert", juce::StringArray { "None", "Left", "Right" }, 0));
+        p.add(std::make_unique<APF>("dipFreq", "Mud Cut Freq", juce::NormalisableRange<float>(80.0f, 800.0f, 1.0f, 0.5f), 330.0f));
+        p.add(std::make_unique<APF>("dipQ", "Mud Cut Q", juce::NormalisableRange<float>(0.3f, 4.0f, 0.01f, 0.5f), 1.0f));
+        p.add(std::make_unique<APF>("thresh", "Threshold", juce::NormalisableRange<float>(10.0f, 100.0f, 0.1f), 100.0f));
+        p.add(std::make_unique<APF>("vucal", "VU Calibration", juce::NormalisableRange<float>(-24.0f, -4.0f, 0.1f), -10.0f));
         p.add(std::make_unique<APF>("output", "Output", juce::NormalisableRange<float>(0.0f, 150.0f, 0.1f), 100.0f));
         return p;
     }
@@ -42,6 +49,7 @@ void BassSaucenerAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
     delayWrite = 0;
     outputSmoother.reset(sampleRate, 0.03);
     outputSmoother.setCurrentAndTargetValue(1.0f);
+    setLatencySamples(static_cast<int>(oversampling.getLatencyInSamples()));
     lowCutL.reset(); lowCutR.reset(); dipL.reset(); dipR.reset();
     updateFilters();
     lastFilterHp = parameters.getRawParameterValue("hp")->load();
@@ -76,7 +84,7 @@ void BassSaucenerAudioProcessor::updateFilters()
     const float hp = parameters.getRawParameterValue("hp")->load();
     const float dip = parameters.getRawParameterValue("dip")->load();
     lowCutCoeffs = juce::dsp::IIR::Coefficients<float>::makeHighPass(currentSampleRate, hp, 0.7071f);
-    dipCoeffs = juce::dsp::IIR::Coefficients<float>::makePeakFilter(currentSampleRate, 330.0f, 1.0f, dbToGain(dip));
+    dipCoeffs = juce::dsp::IIR::Coefficients<float>::makePeakFilter(currentSampleRate, parameters.getRawParameterValue("dipFreq")->load(), parameters.getRawParameterValue("dipQ")->load(), dbToGain(dip));
     lowCutL.coefficients = lowCutCoeffs;
     lowCutR.coefficients = lowCutCoeffs;
     dipL.coefficients = dipCoeffs;
@@ -104,6 +112,7 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     const float norm = std::tanh(driveGain);
     const float tape = parameters.getRawParameterValue("tape")->load() * 0.01f;
     const float tg = 1.0f + 3.5f * tape, tb = 0.12f * tape, tbias = std::tanh(tb);
+    const float thr = parameters.getRawParameterValue("thresh")->load() * 0.01f;
     const float tmix = juce::jmin(1.0f, tape * 3.0f);
     for (size_t ch = 0; ch < osBlock.getNumChannels(); ++ch)
     {
@@ -118,6 +127,7 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
                 const float ts = (std::tanh(y * tg + tb) - tbias) / tg;
                 y += (ts - y) * tmix;
             }
+            if (thr < 0.999f) y = juce::jlimit(-thr, thr, y);
             data[i] = y;
         }
     }
@@ -125,11 +135,13 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
 
     const float hp = parameters.getRawParameterValue("hp")->load();
     const float dip = parameters.getRawParameterValue("dip")->load();
-    if (std::abs(hp - lastFilterHp) > 0.01f || std::abs(dip - lastFilterDip) > 0.01f)
+    const float dF = parameters.getRawParameterValue("dipFreq")->load(), dQ = parameters.getRawParameterValue("dipQ")->load();
+    if (std::abs(hp - lastFilterHp) > 0.01f || std::abs(dip - lastFilterDip) > 0.01f
+        || std::abs(dF - lastDipFreq) > 0.01f || std::abs(dQ - lastDipQ) > 0.001f)
     {
         updateFilters();
         lastFilterHp = hp;
-        lastFilterDip = dip;
+        lastFilterDip = dip; lastDipFreq = dF; lastDipQ = dQ;
     }
 
     // dsp::IIR::Filter exposes processSample()/process(), not processSamples().
@@ -142,26 +154,36 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     lowCutL.snapToZero(); lowCutR.snapToZero();
     dipL.snapToZero(); dipR.snapToZero();
 
-    // Fruity Stereo Enhancer behaviour: "phase offset" delays the LEFT channel (whole signal) by phaseMs.
-    const float delaySamples = juce::jlimit(0.0f, (float) (delayBuffer.getNumSamples() - 3),
-        (float) (parameters.getRawParameterValue("phase")->load() * 0.001 * currentSampleRate));
-    const float outTarget = parameters.getRawParameterValue("output")->load() * 0.01f;
-    outputSmoother.setTargetValue(outTarget);
-
+    // Fruity-Stereo-Enhancer-style stage: signed phase offset (+ = delay left, - = delay right),
+    // stereo separation (side gain), phase invert and pan/balance.
+    const float phaseMs = parameters.getRawParameterValue("phase")->load();
     const int bufSize = delayBuffer.getNumSamples();
-    for (int i = 0; i < n; ++i)
+    const float maxD = (float) (bufSize - 3);
+    const float dL = juce::jlimit(0.0f, maxD, juce::jmax(0.0f, phaseMs) * 0.001f * (float) currentSampleRate);
+    const float dR = juce::jlimit(0.0f, maxD, juce::jmax(0.0f, -phaseMs) * 0.001f * (float) currentSampleRate);
+    const float sideGain = 1.0f + parameters.getRawParameterValue("sep")->load() * 0.01f;
+    const float pan = parameters.getRawParameterValue("pan")->load() * 0.01f;
+    const float gl = 1.0f - juce::jmax(0.0f, pan), gr = 1.0f - juce::jmax(0.0f, -pan);
+    const int inv = (int) parameters.getRawParameterValue("invert")->load();
+    const float il = inv == 1 ? -1.0f : 1.0f, ir = inv == 2 ? -1.0f : 1.0f;
+    outputSmoother.setTargetValue(parameters.getRawParameterValue("output")->load() * 0.01f);
+    auto tap = [&](int ch, float d)
     {
-        delayBuffer.setSample(0, delayWrite, left[i]);
-        float rp = (float) delayWrite - delaySamples;
+        float rp = (float) delayWrite - d;
         if (rp < 0.0f) rp += (float) bufSize;
         const int i0 = (int) rp, i1 = (i0 + 1) % bufSize;
         const float fr = rp - (float) i0;
-        const float l = delayBuffer.getSample(0, i0) * (1.0f - fr) + delayBuffer.getSample(0, i1) * fr;
-        const float r = right[i];
-        const float mid = 0.5f * (l + r), side = 0.5f * (l - r);
+        return delayBuffer.getSample(ch, i0) * (1.0f - fr) + delayBuffer.getSample(ch, i1) * fr;
+    };
+    for (int i = 0; i < n; ++i)
+    {
+        delayBuffer.setSample(0, delayWrite, left[i]);
+        delayBuffer.setSample(1, delayWrite, right[i]);
+        const float l = tap(0, dL) * il, r = tap(1, dR) * ir;
+        const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * sideGain;
         const float out = outputSmoother.getNextValue();
-        left[i] = (mid + side) * out;
-        right[i] = (mid - side) * out;
+        left[i] = (mid + side) * gl * out;
+        right[i] = (mid - side) * gr * out;
         delayWrite = (delayWrite + 1) % bufSize;
     }
 
