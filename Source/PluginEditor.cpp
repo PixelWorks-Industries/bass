@@ -69,7 +69,7 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
     lampOn = loadAsset(BinaryData::lamp_on_png, BinaryData::lamp_on_pngSize);
     lampOff = loadAsset(BinaryData::lamp_off_png, BinaryData::lamp_off_pngSize);
     knobLnf.knob = knobImage;
-    geist = juce::Typeface::createSystemTypefaceFor(BinaryData::Geist_SemiBold_ttf, BinaryData::Geist_SemiBold_ttfSize);
+    geist = juce::Typeface::createSystemTypefaceFor(BinaryData::GeistSemiBold_ttf, BinaryData::GeistSemiBold_ttfSize);
     auto F = [this](float h) { return juce::Font(juce::FontOptions(geist).withHeight(h)); };
     presetBox.setLookAndFeel(&knobLnf); saveButton.setLookAndFeel(&knobLnf);
     knobLnf.setDefaultSansSerifTypeface(geist);

@@ -142,7 +142,6 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     lowCutL.snapToZero(); lowCutR.snapToZero();
     dipL.snapToZero(); dipR.snapToZero();
 
-    const float phaseMs = parameters.getRawParameterValue("phase")->load();
     // Fruity Stereo Enhancer behaviour: "phase offset" delays the LEFT channel (whole signal) by phaseMs.
     const float delaySamples = juce::jlimit(0.0f, (float) (delayBuffer.getNumSamples() - 3),
         (float) (parameters.getRawParameterValue("phase")->load() * 0.001 * currentSampleRate));
