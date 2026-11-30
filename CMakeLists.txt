@@ -29,6 +29,7 @@ juce_add_binary_data(BassSaucenerAssets
         Assets/vu_meter.png
         Assets/panel_background.png
         Assets/knob.png
+        Assets/Geist-SemiBold.ttf
 )
 
 set(PLUGIN_FORMATS "")

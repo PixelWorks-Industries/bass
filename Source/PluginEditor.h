@@ -22,8 +22,9 @@ public:
 private:
     BassSaucenerAudioProcessor& processor;
     KnobLookAndFeel knobLnf;
+    juce::Typeface::Ptr geist;
     juce::Image background, logo, vuFace, knobImage, lampOn, lampOff;
-    juce::Slider drive, distMix, dip, hp, width, phase, output;
+    juce::Slider drive, distMix, dip, hp, tape, phase, output;
     juce::Label titleLabel;
     juce::ComboBox presetBox;
     juce::TextButton saveButton { "SAVE SLOT" };

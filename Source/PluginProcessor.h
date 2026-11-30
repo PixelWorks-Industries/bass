@@ -43,7 +43,7 @@ private:
     struct Preset
     {
         float drive = 75.0f, distortionMix = 65.0f, dip = -5.5f;
-        float highPass = 25.0f, width = 100.0f, phaseMs = 3.7f, output = 100.0f;
+        float highPass = 25.0f, tape = 25.0f, phaseMs = 3.7f, output = 100.0f;
     };
     std::array<Preset, 4> presets {};
     int currentProgram = 0;
@@ -55,11 +55,10 @@ private:
     juce::AudioBuffer<float> delayBuffer;
     int delayWrite = 0;
     double currentSampleRate = 44100.0;
-    float vuAvg = 0.0f;   // rectified-average, ~300 ms VU integration
+    float vu1 = 0.0f, vu2 = 0.0f;   // rectified-average, ~300 ms VU integration
     float lastFilterHp = -1.0f;
     float lastFilterDip = 999.0f;
     juce::SmoothedValue<float> outputSmoother;
-    juce::SmoothedValue<float> widthSmoother;
 
     void updateFilters();
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BassSaucenerAudioProcessor)
