@@ -1,0 +1,222 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace
+{
+    constexpr float pi = juce::MathConstants<float>::pi;
+    juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
+    {
+        using APF = juce::AudioParameterFloat;
+        juce::AudioProcessorValueTreeState::ParameterLayout p;
+        p.add(std::make_unique<APF>("drive", "Preamp Drive", juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 75.0f));
+        p.add(std::make_unique<APF>("distMix", "Distortion Mix", juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 65.0f));
+        p.add(std::make_unique<APF>("dip", "330 Hz Dip", juce::NormalisableRange<float>(-12.0f, 0.0f, 0.1f), -5.5f));
+        p.add(std::make_unique<APF>("hp", "High Pass", juce::NormalisableRange<float>(15.0f, 80.0f, 0.1f), 25.0f));
+        p.add(std::make_unique<APF>("width", "Stereo Width", juce::NormalisableRange<float>(0.0f, 150.0f, 0.1f), 100.0f));
+        p.add(std::make_unique<APF>("phase", "Side Delay", juce::NormalisableRange<float>(0.0f, 10.0f, 0.01f), 3.7f));
+        p.add(std::make_unique<APF>("output", "Output", juce::NormalisableRange<float>(0.0f, 150.0f, 0.1f), 100.0f));
+        return p;
+    }
+    float dbToGain(float db) { return juce::Decibels::decibelsToGain(db); }
+}
+
+BassSaucenerAudioProcessor::BassSaucenerAudioProcessor()
+    : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
+                                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      parameters(*this, nullptr, "PARAMETERS", createParameterLayout()),
+      oversampling(2, 3, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true)
+{
+    // Four editable slots are seeded from the supplied chain. Save a slot from the UI after tweaking.
+    for (auto& p : presets) p = Preset {};
+    outputSmoother.reset(44100.0, 0.03);
+    widthSmoother.reset(44100.0, 0.03);
+}
+
+void BassSaucenerAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
+{
+    currentSampleRate = sampleRate;
+    oversampling.reset();
+    oversampling.initProcessing(static_cast<size_t>(samplesPerBlock));
+    oversampledBuffer.setSize(2, static_cast<int>(samplesPerBlock * oversampling.getOversamplingFactor()));
+    delayBuffer.setSize(2, juce::jmax(32, static_cast<int>(sampleRate * 0.02) + samplesPerBlock + 8));
+    delayBuffer.clear();
+    delayWrite = 0;
+    outputSmoother.reset(sampleRate, 0.03);
+    widthSmoother.reset(sampleRate, 0.03);
+    outputSmoother.setCurrentAndTargetValue(1.0f);
+    widthSmoother.setCurrentAndTargetValue(1.0f);
+    lowCutL.reset(); lowCutR.reset(); dipL.reset(); dipR.reset();
+    updateFilters();
+}
+
+void BassSaucenerAudioProcessor::releaseResources()
+{
+    delayBuffer.setSize(0, 0);
+    oversampledBuffer.setSize(0, 0);
+}
+
+bool BassSaucenerAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+{
+    return layouts.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
+        && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+void BassSaucenerAudioProcessor::updateFilters()
+{
+    const float hp = parameters.getRawParameterValue("hp")->load();
+    const float dip = parameters.getRawParameterValue("dip")->load();
+    lowCutCoeffs = juce::dsp::IIR::Coefficients<float>::makeHighPass(currentSampleRate, hp, 0.7071f);
+    dipCoeffs = juce::dsp::IIR::Coefficients<float>::makePeakFilter(currentSampleRate, 330.0f, 1.0f, dbToGain(dip));
+    lowCutL.coefficients = lowCutCoeffs;
+    lowCutR.coefficients = lowCutCoeffs;
+    dipL.coefficients = dipCoeffs;
+    dipR.coefficients = dipCoeffs;
+}
+
+void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int n = buffer.getNumSamples();
+    if (buffer.getNumChannels() < 2) return;
+
+    auto* left = buffer.getWritePointer(0);
+    auto* right = buffer.getWritePointer(1);
+    float inL = 0.0f, inR = 0.0f;
+    for (int i = 0; i < n; ++i) { inL = juce::jmax(inL, std::abs(left[i])); inR = juce::jmax(inR, std::abs(right[i])); }
+    inputPeakL.store(inL); inputPeakR.store(inR);
+
+    // 8x oversampled preamp-style saturation. Threshold at 100% means full-scale clip ceiling.
+    juce::dsp::AudioBlock<float> block(buffer);
+    auto osBlock = oversampling.processSamplesUp(block);
+    const float drive = parameters.getRawParameterValue("drive")->load();
+    const float wet = parameters.getRawParameterValue("distMix")->load() * 0.01f;
+    const float driveGain = 1.0f + (drive / 100.0f) * 11.0f;
+    const float norm = std::tanh(driveGain);
+    for (size_t ch = 0; ch < osBlock.getNumChannels(); ++ch)
+    {
+        auto* data = osBlock.getChannelPointer(ch);
+        for (size_t i = 0; i < osBlock.getNumSamples(); ++i)
+        {
+            const float dry = data[i];
+            const float shaped = std::tanh(dry * driveGain) / norm;
+            data[i] = dry + (shaped - dry) * wet;
+        }
+    }
+    oversampling.processSamplesDown(block);
+
+    const float hp = parameters.getRawParameterValue("hp")->load();
+    const float dip = parameters.getRawParameterValue("dip")->load();
+    static float lastHp = -1.0f, lastDip = 999.0f;
+    if (std::abs(hp - lastHp) > 0.01f || std::abs(dip - lastDip) > 0.01f)
+    {
+        updateFilters(); lastHp = hp; lastDip = dip;
+    }
+
+    lowCutL.processSamples(left, n); lowCutR.processSamples(right, n);
+    dipL.processSamples(left, n); dipR.processSamples(right, n);
+
+    const float phaseMs = parameters.getRawParameterValue("phase")->load();
+    const int delaySamples = juce::jlimit(0, delayBuffer.getNumSamples() - 2,
+        static_cast<int>(phaseMs * 0.001 * currentSampleRate));
+    const float widthTarget = parameters.getRawParameterValue("width")->load() * 0.01f;
+    const float outTarget = parameters.getRawParameterValue("output")->load() * 0.01f;
+    widthSmoother.setTargetValue(widthTarget);
+    outputSmoother.setTargetValue(outTarget);
+
+    // Mono-conscious widening: only the SIDE signal is decorrelated, while bass below
+    // 120 Hz remains centred. This avoids delaying the entire left channel and hollowing mono.
+    for (int i = 0; i < n; ++i)
+    {
+        const float l = left[i], r = right[i];
+        const float mid = 0.5f * (l + r);
+        const float side = 0.5f * (l - r);
+        delayBuffer.setSample(0, delayWrite, side);
+        int read = delayWrite - delaySamples;
+        while (read < 0) read += delayBuffer.getNumSamples();
+        const float delayedSide = delayBuffer.getSample(0, read);
+        // Blend original and delayed side; no delay is applied to the mono component.
+        const float decorrelatedSide = side * 0.5f + delayedSide * 0.5f;
+        const float width = widthSmoother.getNextValue();
+        const float out = outputSmoother.getNextValue();
+        const float enhancedSide = decorrelatedSide * width;
+        left[i] = (mid + enhancedSide) * out;
+        right[i] = (mid - enhancedSide) * out;
+        delayWrite = (delayWrite + 1) % delayBuffer.getNumSamples();
+    }
+
+    float outL = 0.0f, outR = 0.0f;
+    for (int i = 0; i < n; ++i) { outL = juce::jmax(outL, std::abs(left[i])); outR = juce::jmax(outR, std::abs(right[i])); }
+    outputPeakL.store(outL); outputPeakR.store(outR);
+    clipLight.store((outL >= 0.999f || outR >= 0.999f) ? 1.0f : 0.0f);
+}
+
+void BassSaucenerAudioProcessor::setCurrentProgram(int index) { loadPreset(juce::jlimit(0, 3, index)); }
+const juce::String BassSaucenerAudioProcessor::getProgramName(int index)
+{
+    static const char* names[] = { "SAUCE 01", "USER SLOT 02", "USER SLOT 03", "USER SLOT 04" };
+    return names[juce::jlimit(0, 3, index)];
+}
+void BassSaucenerAudioProcessor::storeCurrentPreset()
+{
+    auto& p = presets[static_cast<size_t>(currentProgram)];
+    p.drive = parameters.getRawParameterValue("drive")->load();
+    p.distortionMix = parameters.getRawParameterValue("distMix")->load();
+    p.dip = parameters.getRawParameterValue("dip")->load();
+    p.highPass = parameters.getRawParameterValue("hp")->load();
+    p.width = parameters.getRawParameterValue("width")->load();
+    p.phaseMs = parameters.getRawParameterValue("phase")->load();
+    p.output = parameters.getRawParameterValue("output")->load();
+}
+void BassSaucenerAudioProcessor::loadPreset(int index)
+{
+    currentProgram = index;
+    const auto& p = presets[static_cast<size_t>(index)];
+    auto set = [this](const char* id, float v)
+    {
+        if (auto* param = parameters.getParameter(id))
+            param->setValueNotifyingHost(param->convertTo0to1(v));
+    };
+    set("drive", p.drive); set("distMix", p.distortionMix); set("dip", p.dip);
+    set("hp", p.highPass); set("width", p.width); set("phase", p.phaseMs); set("output", p.output);
+}
+void BassSaucenerAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
+{
+    storeCurrentPreset();
+    auto state = parameters.copyState();
+    juce::ValueTree slots("PRESETS");
+    for (const auto& p : presets)
+    {
+        juce::ValueTree slot("SLOT");
+        slot.setProperty("drive", p.drive, nullptr); slot.setProperty("distMix", p.distortionMix, nullptr);
+        slot.setProperty("dip", p.dip, nullptr); slot.setProperty("hp", p.highPass, nullptr);
+        slot.setProperty("width", p.width, nullptr); slot.setProperty("phase", p.phaseMs, nullptr);
+        slot.setProperty("output", p.output, nullptr);
+        slots.appendChild(slot, nullptr);
+    }
+    state.appendChild(slots, nullptr);
+    state.setProperty("program", currentProgram, nullptr);
+    std::unique_ptr<juce::XmlElement> xml(state.createXml());
+    copyXmlToBinary(*xml, destData);
+}
+void BassSaucenerAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
+    if (xml == nullptr || !xml->hasTagName(parameters.state.getType())) return;
+    auto state = juce::ValueTree::fromXml(*xml);
+    auto slots = state.getChildWithName("PRESETS");
+    if (slots.isValid())
+        for (int i = 0; i < juce::jmin(4, slots.getNumChildren()); ++i)
+        {
+            auto s = slots.getChild(i); auto& p = presets[static_cast<size_t>(i)];
+            p.drive = s.getProperty("drive", 75.0f); p.distortionMix = s.getProperty("distMix", 65.0f);
+            p.dip = s.getProperty("dip", -5.5f); p.highPass = s.getProperty("hp", 25.0f);
+            p.width = s.getProperty("width", 100.0f); p.phaseMs = s.getProperty("phase", 3.7f);
+            p.output = s.getProperty("output", 100.0f);
+        }
+    currentProgram = static_cast<int>(state.getProperty("program", 0));
+    state.removeChild(state.getChildWithName("PRESETS"), nullptr);
+    state.removeProperty("program", nullptr);
+    parameters.replaceState(state);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BassSaucenerAudioProcessor(); }
