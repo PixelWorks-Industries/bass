@@ -52,6 +52,9 @@ juce_add_plugin(BassSaucener
     COPY_PLUGIN_AFTER_BUILD FALSE
 )
 
+# Generate JuceHeader.h for the plugin target's source files.
+juce_generate_juce_header(BassSaucener)
+
 target_sources(BassSaucener PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
