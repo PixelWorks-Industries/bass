@@ -168,6 +168,13 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     float outL = 0.0f, outR = 0.0f;
     for (int i = 0; i < n; ++i) { outL = juce::jmax(outL, std::abs(left[i])); outR = juce::jmax(outR, std::abs(right[i])); }
     outputPeakL.store(outL); outputPeakR.store(outR);
+    // True VU: average of rectified signal, one-pole with ~65 ms tau (99% in ~300 ms)
+    float sum = 0.0f;
+    for (int i = 0; i < n; ++i) sum += 0.5f * (std::abs(left[i]) + std::abs(right[i]));
+    const float avg = n > 0 ? sum / (float) n : 0.0f;
+    const float k = std::exp(-(float) n / (float) (currentSampleRate * 0.065));
+    vuAvg = avg + (vuAvg - avg) * k;
+    vuLevel.store(vuAvg);
     clipLight.store((outL >= 0.999f || outR >= 0.999f) ? 1.0f : 0.0f);
 }
 

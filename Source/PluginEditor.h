@@ -2,17 +2,26 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 
+class KnobLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    juce::Image knob;
+    void drawRotarySlider(juce::Graphics&, int x, int y, int w, int h, float pos,
+                          float startAngle, float endAngle, juce::Slider&) override;
+};
+
 class BassSaucenerAudioProcessorEditor final : public juce::AudioProcessorEditor,
                                                private juce::Timer
 {
 public:
     explicit BassSaucenerAudioProcessorEditor(BassSaucenerAudioProcessor&);
-    ~BassSaucenerAudioProcessorEditor() override = default;
+    ~BassSaucenerAudioProcessorEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
 
 private:
     BassSaucenerAudioProcessor& processor;
+    KnobLookAndFeel knobLnf;
     juce::Image background, logo, vuFace, knobImage, lampOn, lampOff;
     juce::Slider drive, distMix, dip, hp, width, phase, output;
     juce::Label titleLabel;
@@ -20,7 +29,7 @@ private:
     juce::TextButton saveButton { "SAVE SLOT" };
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 7> attachments;
     std::array<juce::Label, 7> labels;
-    float vuLevel = 0.0f;
+    float vuDb = -20.0f;
     void timerCallback() override;
     void drawKnob(juce::Graphics&, juce::Slider&, const juce::String&);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BassSaucenerAudioProcessorEditor)

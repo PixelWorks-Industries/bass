@@ -9,6 +9,62 @@ namespace
     }
     juce::Colour gold { 0xffd8a84f };
     juce::Colour cream { 0xffffe2a0 };
+
+    // VU face geometry in image pixels (600x300): scale arc is a circle centred far below the image.
+    constexpr float vuCx = 300.0f, vuCy = 870.0f, vuR = 750.0f;
+    float vuDbToX(float db)
+    {
+        static const float d[] = { -20, -10, -7, -5, -3, -1, 0, 1, 3 };
+        static const float x[] = { 92, 148, 203, 252, 303, 365, 403, 440, 510 };
+        db = juce::jlimit(-20.0f, 3.0f, db);
+        for (int i = 0; i < 8; ++i)
+            if (db <= d[i + 1]) return juce::jmap(db, d[i], d[i + 1], x[i], x[i + 1]);
+        return x[8];
+    }
+}
+
+void KnobLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos,
+                                       float startAngle, float endAngle, juce::Slider&)
+{
+    const float size = (float) juce::jmin(w, h) - 6.0f;
+    const auto c = juce::Rectangle<float>((float) x, (float) y, (float) w, (float) h).getCentre();
+    const float angle = startAngle + pos * (endAngle - startAngle);
+
+    // scale ticks around the knob
+    g.setColour(juce::Colour(0xffd8a84f).withAlpha(0.55f));
+    for (int i = 0; i <= 10; ++i)
+    {
+        const float a = startAngle + (float) i / 10.0f * (endAngle - startAngle);
+        const float r1 = size * 0.5f + 1.0f, r2 = r1 + (i % 5 == 0 ? 5.0f : 3.0f);
+        g.drawLine(c.x + std::sin(a) * r1, c.y - std::cos(a) * r1,
+                   c.x + std::sin(a) * r2, c.y - std::cos(a) * r2, i % 5 == 0 ? 1.6f : 1.0f);
+    }
+    // soft drop shadow
+    g.setColour(juce::Colours::black.withAlpha(0.45f));
+    g.fillEllipse(c.x - size * 0.5f + 2, c.y - size * 0.5f + 4, size, size);
+
+    if (knob.isValid())
+    {
+        auto t = juce::AffineTransform::translation(-knob.getWidth() * 0.5f, -knob.getHeight() * 0.5f)
+                     .rotated(angle)
+                     .scaled(size / (float) knob.getWidth())
+                     .translated(c.x, c.y);
+        g.drawImageTransformed(knob, t, false);
+    }
+    // pointer line on the brushed-metal face
+    const float r1 = size * 0.14f, r2 = size * 0.25f;
+    juce::Path p;
+    p.addLineSegment({ c.x + std::sin(angle) * r1, c.y - std::cos(angle) * r1,
+                       c.x + std::sin(angle) * r2, c.y - std::cos(angle) * r2 }, 0.0f);
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.strokePath(p, juce::PathStrokeType(3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(juce::Colour(0xfff2f2f2));
+    g.strokePath(p, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+BassSaucenerAudioProcessorEditor::~BassSaucenerAudioProcessorEditor()
+{
+    for (auto* s : { &drive, &distMix, &dip, &hp, &width, &phase, &output }) s->setLookAndFeel(nullptr);
 }
 
 BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerAudioProcessor& p)
@@ -20,9 +76,12 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
     knobImage = loadAsset(BinaryData::knob_png, BinaryData::knob_pngSize);
     lampOn = loadAsset(BinaryData::lamp_on_png, BinaryData::lamp_on_pngSize);
     lampOff = loadAsset(BinaryData::lamp_off_png, BinaryData::lamp_off_pngSize);
+    knobLnf.knob = knobImage;
 
     auto setup = [this](juce::Slider& s)
     {
+        s.setLookAndFeel(&knobLnf);
+        s.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
         s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
         s.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 72, 20);
         s.setColour(juce::Slider::textBoxTextColourId, cream);
@@ -41,7 +100,7 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
         labels[i].setText(names[i], juce::dontSendNotification);
         labels[i].setJustificationType(juce::Justification::centred);
         labels[i].setColour(juce::Label::textColourId, cream);
-        labels[i].setFont(juce::Font(11.0f, juce::Font::bold));
+        labels[i].setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
         addAndMakeVisible(labels[i]);
         attachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, ids[i], *sliders[i]);
     }
@@ -75,33 +134,45 @@ void BassSaucenerAudioProcessorEditor::paint(juce::Graphics& g)
 
     if (logo.isValid()) g.drawImageWithin(logo, 380, 18, 240, 48, juce::RectanglePlacement::centred);
     g.setColour(gold);
-    g.setFont(juce::Font(10.0f, juce::Font::bold));
+    g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
     g.drawText("808 TONE • SATURATION • STEREO", 0, 65, getWidth(), 18, juce::Justification::centred);
 
     if (vuFace.isValid())
     {
-        auto meterArea = juce::Rectangle<int>(250, 88, 500, 250);
-        g.drawImage(vuFace, meterArea.toFloat());
-        // Needle pivots at the lower-centre of the scale. Its motion is driven by output peak.
-        const float angle = juce::degreesToRadians(-62.0f + juce::jlimit(0.0f, 1.0f, vuLevel) * 124.0f);
-        const juce::Point<float> pivot(500.0f, 266.0f);
-        const float length = 128.0f;
-        const juce::Point<float> tip(pivot.x + std::sin(angle) * length,
-                                     pivot.y - std::cos(angle) * length);
-        g.setColour(juce::Colours::black.withAlpha(0.28f));
-        g.drawLine(pivot.x + 1, pivot.y + 1, tip.x + 1, tip.y + 1, 5.0f);
-        g.setColour(juce::Colour(0xff3b1710));
-        g.drawLine(pivot.x, pivot.y, tip.x, tip.y, 3.0f);
-        g.setColour(juce::Colour(0xffd8b16d));
-        g.fillEllipse(pivot.x - 5, pivot.y - 5, 10, 10);
+        const float s = 500.0f / 600.0f;
+        const float ox = 250.0f, oy = 80.0f;
+        g.drawImage(vuFace, juce::Rectangle<float>(ox, oy, 500.0f, 250.0f));
+
+        const float a = std::asin((vuDbToX(vuDb) - vuCx) / vuR);
+        const juce::Point<float> C(ox + vuCx * s, oy + vuCy * s);
+        auto at = [&](float r, float off) {   // point at radius r (widget px) along needle, off = sideways offset
+            const float ca = std::cos(a), sa = std::sin(a);
+            return juce::Point<float>(C.x + sa * r + ca * off, C.y - ca * r + sa * off);
+        };
+        const float rTip = vuR * s + 34.0f, rBase = vuR * s - 150.0f;
+        juce::Path needle;
+        needle.startNewSubPath(at(rBase, -2.6f));
+        needle.lineTo(at(rTip, 0.0f));
+        needle.lineTo(at(rBase, 2.6f));
+        needle.closeSubPath();
+
+        g.saveState();
+        g.reduceClipRegion(juce::Rectangle<int>(268, 100, 464, 206));
+        g.setColour(juce::Colours::black.withAlpha(0.30f));
+        g.fillPath(needle, juce::AffineTransform::translation(2.5f, 3.0f));
+        g.setColour(juce::Colour(0xff17120f));
+        g.fillPath(needle);
+        g.setColour(juce::Colour(0xffe8dcc0).withAlpha(0.35f));   // thin highlight along one edge
+        g.drawLine({ at(rBase, -1.0f), at(rTip, 0.0f) }, 0.8f);
+        g.restoreState();
     }
 
     const bool clipping = processor.clipLight.load() > 0.5f;
     auto lamp = clipping ? lampOn : lampOff;
-    if (lamp.isValid()) g.drawImageWithin(lamp, 464, 350, 72, 72, juce::RectanglePlacement::centred);
+    if (lamp.isValid()) g.drawImageWithin(lamp, 790, 120, 120, 120, juce::RectanglePlacement::centred);
     g.setColour(clipping ? juce::Colours::red : juce::Colour(0xff777777));
-    g.setFont(juce::Font(9.0f, juce::Font::bold));
-    g.drawText("PEAK", 464, 420, 72, 12, juce::Justification::centred);
+    g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+    g.drawText("PEAK", 790, 232, 120, 14, juce::Justification::centred);
 
     g.setColour(gold.withAlpha(0.7f));
     g.drawRoundedRectangle(22.0f, 12.0f, 956.0f, 460.0f, 10.0f, 1.0f);
@@ -111,13 +182,13 @@ void BassSaucenerAudioProcessorEditor::resized()
 {
     presetBox.setBounds(32, 28, 150, 28);
     saveButton.setBounds(818, 28, 140, 28);
-    const int y = 348, labelY = 326;
+    const int y = 356, labelY = 336;
     const int startX = 32, spacing = 132, knobW = 92;
     std::array<juce::Slider*, 7> sliders { &drive, &distMix, &dip, &hp, &width, &phase, &output };
     for (int i = 0; i < 7; ++i)
     {
         const int x = startX + i * spacing;
-        sliders[static_cast<size_t>(i)]->setBounds(x, y, knobW, 104);
+        sliders[static_cast<size_t>(i)]->setBounds(x, y, knobW, 100);
         labels[static_cast<size_t>(i)].setBounds(x - 8, labelY, knobW + 16, 18);
     }
 }
@@ -125,8 +196,11 @@ void BassSaucenerAudioProcessorEditor::resized()
 void BassSaucenerAudioProcessorEditor::timerCallback()
 {
     const float peak = juce::jmax(processor.outputPeakL.load(), processor.outputPeakR.load());
-    const float target = juce::jlimit(0.0f, 1.0f, peak);
-    vuLevel += (target - vuLevel) * 0.24f;
-    repaint(250, 85, 500, 260);
+    // 0 VU = -18 dBFS RMS sine (avg-rectified 0.1133); integration already done in the processor
+    const float db = juce::Decibels::gainToDecibels(processor.vuLevel.load() / 0.1133f, -60.0f);
+    const float target = juce::jlimit(-20.0f, 3.5f, db);
+    vuDb += (target - vuDb) * 0.5f;   // light smoothing for the 30 fps redraw only
+    repaint(250, 80, 500, 250);
+    repaint(790, 120, 120, 130);
     if (saveButton.getButtonText() == "SAVED") saveButton.setButtonText("SAVE SLOT");
 }

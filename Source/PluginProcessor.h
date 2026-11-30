@@ -32,6 +32,7 @@ public:
 
     juce::AudioProcessorValueTreeState parameters;
     std::atomic<float> inputPeakL { 0.0f }, inputPeakR { 0.0f };
+    std::atomic<float> vuLevel { 0.0f };
     std::atomic<float> outputPeakL { 0.0f }, outputPeakR { 0.0f };
     std::atomic<float> clipLight { 0.0f };
 
@@ -54,6 +55,7 @@ private:
     juce::AudioBuffer<float> delayBuffer;
     int delayWrite = 0;
     double currentSampleRate = 44100.0;
+    float vuAvg = 0.0f;   // rectified-average, ~300 ms VU integration
     float lastFilterHp = -1.0f;
     float lastFilterDip = 999.0f;
     juce::SmoothedValue<float> outputSmoother;
