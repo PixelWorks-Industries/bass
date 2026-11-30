@@ -240,4 +240,9 @@ void BassSaucenerAudioProcessor::setStateInformation(const void* data, int sizeI
     parameters.replaceState(state);
 }
 
+juce::AudioProcessorEditor* BassSaucenerAudioProcessor::createEditor()
+{
+    return new BassSaucenerAudioProcessorEditor(*this);
+}
+
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BassSaucenerAudioProcessor(); }
