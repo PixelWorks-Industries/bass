@@ -47,6 +47,19 @@ void BassSaucenerAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
     widthSmoother.setCurrentAndTargetValue(1.0f);
     lowCutL.reset(); lowCutR.reset(); dipL.reset(); dipR.reset();
     updateFilters();
+    lastFilterHp = parameters.getRawParameterValue("hp")->load();
+    lastFilterDip = parameters.getRawParameterValue("dip")->load();
+
+    // JUCE's dsp::IIR::Filter needs preparation before sample processing.
+    const juce::dsp::ProcessSpec filterSpec {
+        sampleRate,
+        static_cast<juce::uint32>(samplesPerBlock),
+        1
+    };
+    lowCutL.prepare(filterSpec);
+    lowCutR.prepare(filterSpec);
+    dipL.prepare(filterSpec);
+    dipR.prepare(filterSpec);
 }
 
 void BassSaucenerAudioProcessor::releaseResources()
@@ -106,14 +119,22 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
 
     const float hp = parameters.getRawParameterValue("hp")->load();
     const float dip = parameters.getRawParameterValue("dip")->load();
-    static float lastHp = -1.0f, lastDip = 999.0f;
-    if (std::abs(hp - lastHp) > 0.01f || std::abs(dip - lastDip) > 0.01f)
+    if (std::abs(hp - lastFilterHp) > 0.01f || std::abs(dip - lastFilterDip) > 0.01f)
     {
-        updateFilters(); lastHp = hp; lastDip = dip;
+        updateFilters();
+        lastFilterHp = hp;
+        lastFilterDip = dip;
     }
 
-    lowCutL.processSamples(left, n); lowCutR.processSamples(right, n);
-    dipL.processSamples(left, n); dipR.processSamples(right, n);
+    // dsp::IIR::Filter exposes processSample()/process(), not processSamples().
+    // Sample-wise processing keeps independent filter state for L and R channels.
+    for (int i = 0; i < n; ++i)
+    {
+        left[i] = dipL.processSample(lowCutL.processSample(left[i]));
+        right[i] = dipR.processSample(lowCutR.processSample(right[i]));
+    }
+    lowCutL.snapToZero(); lowCutR.snapToZero();
+    dipL.snapToZero(); dipR.snapToZero();
 
     const float phaseMs = parameters.getRawParameterValue("phase")->load();
     const int delaySamples = juce::jlimit(0, delayBuffer.getNumSamples() - 2,

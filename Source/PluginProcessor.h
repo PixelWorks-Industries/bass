@@ -54,7 +54,8 @@ private:
     juce::AudioBuffer<float> delayBuffer;
     int delayWrite = 0;
     double currentSampleRate = 44100.0;
-    float meterSmoothL = 0.0f, meterSmoothR = 0.0f;
+    float lastFilterHp = -1.0f;
+    float lastFilterDip = 999.0f;
     juce::SmoothedValue<float> outputSmoother;
     juce::SmoothedValue<float> widthSmoother;
 
