@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 
+# Statically link the MSVC runtime so the plugin loads without a matching VC++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 project(BassSaucener VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
