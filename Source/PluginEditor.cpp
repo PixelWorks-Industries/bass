@@ -227,8 +227,6 @@ void BassSaucenerAudioProcessorEditor::paint(juce::Graphics& g)
     g.setFont(juce::Font(juce::FontOptions(geist).withHeight(11.0f)));
     g.drawText("PEAK", 790, 232, 120, 14, juce::Justification::centred);
 
-    if (getHeight() > 500 && advBack.isValid())
-        g.drawImage(advBack, juce::Rectangle<float>(18.0f, 462.0f, 964.0f, (float) getHeight() - 462.0f - 16.0f));
     g.setColour(gold.withAlpha(0.7f));
     g.drawRoundedRectangle(22.0f, 12.0f, 956.0f, (float) getHeight() - 26.0f, 10.0f, 1.0f);
 }

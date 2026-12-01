@@ -55,7 +55,9 @@ private:
     juce::AudioBuffer<float> delayBuffer;
     int delayWrite = 0;
     double currentSampleRate = 44100.0;
-    float vu1 = 0.0f, vu2 = 0.0f;   // rectified-average, ~300 ms VU integration
+    float vu1 = 0.0f, vu2 = 0.0f;
+    float dcx[2] {}, dcy[2] {}, adaaPrev[2] {};
+    float sdL = 0, sdR = 0, sSide = 1, sGl = 1, sGr = 1; bool stSnap = true;   // rectified-average, ~300 ms VU integration
     float lastFilterHp = -1.0f;
     float lastFilterDip = 999.0f, lastDipFreq = -1.0f, lastDipQ = -1.0f;
     juce::SmoothedValue<float> outputSmoother;

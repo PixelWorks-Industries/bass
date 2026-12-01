@@ -31,7 +31,7 @@ BassSaucenerAudioProcessor::BassSaucenerAudioProcessor()
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                       .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "PARAMETERS", createParameterLayout()),
-      oversampling(2, 3, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, true)
+      oversampling(2, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true)
 {
     // Four editable slots are seeded from the supplied chain. Save a slot from the UI after tweaking.
     for (auto& p : presets) p = Preset {};
@@ -42,6 +42,7 @@ void BassSaucenerAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
 {
     currentSampleRate = sampleRate;
     oversampling.reset();
+    adaaPrev[0] = adaaPrev[1] = 0.0f; stSnap = true;
     oversampling.initProcessing(static_cast<size_t>(samplesPerBlock));
     oversampledBuffer.setSize(2, static_cast<int>(samplesPerBlock * oversampling.getOversamplingFactor()));
     delayBuffer.setSize(2, juce::jmax(32, static_cast<int>(sampleRate * 0.02) + samplesPerBlock + 8));
@@ -109,6 +110,9 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     const float drive = parameters.getRawParameterValue("drive")->load();
     const float wet = parameters.getRawParameterValue("distMix")->load() * 0.01f;
     const float driveGain = 1.0f + (drive / 100.0f) * 11.0f;
+    // Preamp saturation with 1st-order antiderivative anti-aliasing (ADAA) on tanh, on top of 4x oversampling:
+    // y[n] = (F(u[n]) - F(u[n-1])) / (u[n] - u[n-1]), F = ln cosh. Cleaner highs than oversampling alone.
+    auto lncosh = [](float v) { const float a = std::abs(v); return a + std::log1p(std::exp(-2.0f * a)) - 0.693147f; };
     const float norm = std::tanh(driveGain);
     const float tape = parameters.getRawParameterValue("tape")->load() * 0.01f;
     const float tg = 1.0f + 3.5f * tape, tb = 0.12f * tape, tbias = std::tanh(tb);
@@ -120,7 +124,11 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
         for (size_t i = 0; i < osBlock.getNumSamples(); ++i)
         {
             const float dry = data[i];
-            const float shaped = std::tanh(dry * driveGain) / norm;
+            const float u = dry * driveGain, up = adaaPrev[ch & 1];
+            adaaPrev[ch & 1] = u;
+            const float du = u - up;
+            const float sat = std::abs(du) > 1.0e-4f ? (lncosh(u) - lncosh(up)) / du : std::tanh(0.5f * (u + up));
+            const float shaped = sat / norm;
             float y = dry + (shaped - dry) * wet;
             if (tape > 0.001f)   // tape smash: asymmetric soft saturation that squashes peaks, level-neutral at low signal
             {
@@ -146,6 +154,17 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
 
     // dsp::IIR::Filter exposes processSample()/process(), not processSamples().
     // Sample-wise processing keeps independent filter state for L and R channels.
+    // DC blocker (~5 Hz): asymmetric tape stage and bias can leave DC that would eat headroom
+    {
+        const float R = 1.0f - 6.2831853f * 5.0f / (float) currentSampleRate;
+        for (int i = 0; i < n; ++i)
+        {
+            const float xl = left[i], xr = right[i];
+            const float yl = xl - dcx[0] + R * dcy[0], yr = xr - dcx[1] + R * dcy[1];
+            dcx[0] = xl; dcx[1] = xr; dcy[0] = yl; dcy[1] = yr;
+            left[i] = yl; right[i] = yr;
+        }
+    }
     for (int i = 0; i < n; ++i)
     {
         left[i] = dipL.processSample(lowCutL.processSample(left[i]));
@@ -167,23 +186,32 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     const int inv = (int) parameters.getRawParameterValue("invert")->load();
     const float il = inv == 1 ? -1.0f : 1.0f, ir = inv == 2 ? -1.0f : 1.0f;
     outputSmoother.setTargetValue(parameters.getRawParameterValue("output")->load() * 0.01f);
+    // 4-point Catmull-Rom (cubic Hermite) fractional delay: far flatter highs than linear interpolation
     auto tap = [&](int ch, float d)
     {
         float rp = (float) delayWrite - d;
         if (rp < 0.0f) rp += (float) bufSize;
-        const int i0 = (int) rp, i1 = (i0 + 1) % bufSize;
-        const float fr = rp - (float) i0;
-        return delayBuffer.getSample(ch, i0) * (1.0f - fr) + delayBuffer.getSample(ch, i1) * fr;
+        const int i1 = (int) rp, i0 = (i1 + bufSize - 1) % bufSize, i2 = (i1 + 1) % bufSize, i3 = (i1 + 2) % bufSize;
+        const float t = rp - (float) i1;
+        const float y0 = delayBuffer.getSample(ch, i0), y1 = delayBuffer.getSample(ch, i1);
+        const float y2 = delayBuffer.getSample(ch, i2), y3 = delayBuffer.getSample(ch, i3);
+        const float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * t + c2) * t + c1) * t + y1;
     };
+    // click-free parameter smoothing (~15 ms) so delay/separation/pan can be automated or turned live
+    if (stSnap) { sdL = dL; sdR = dR; sSide = sideGain; sGl = gl; sGr = gr; stSnap = false; }
+    const float sa = 1.0f - std::exp(-1.0f / (float) (currentSampleRate * 0.015));
     for (int i = 0; i < n; ++i)
     {
+        sdL += (dL - sdL) * sa; sdR += (dR - sdR) * sa; sSide += (sideGain - sSide) * sa;
+        sGl += (gl - sGl) * sa; sGr += (gr - sGr) * sa;
         delayBuffer.setSample(0, delayWrite, left[i]);
         delayBuffer.setSample(1, delayWrite, right[i]);
-        const float l = tap(0, dL) * il, r = tap(1, dR) * ir;
-        const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * sideGain;
+        const float l = tap(0, sdL) * il, r = tap(1, sdR) * ir;
+        const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * sSide;
         const float out = outputSmoother.getNextValue();
-        left[i] = (mid + side) * gl * out;
-        right[i] = (mid - side) * gr * out;
+        left[i] = (mid + side) * sGl * out;
+        right[i] = (mid - side) * sGr * out;
         delayWrite = (delayWrite + 1) % bufSize;
     }
 
