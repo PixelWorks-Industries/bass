@@ -49,7 +49,13 @@ private:
     int currentProgram = 0;
 
     juce::dsp::Oversampling<float> oversampling;
-    juce::dsp::IIR::Filter<float> lowCutL, lowCutR, dipL, dipR;
+    juce::dsp::IIR::Filter<float> lowCutL, lowCutR, dipL, dipR, lowCutL2, lowCutR2;
+    juce::dsp::LinkwitzRileyFilter<float> splitter;
+    juce::dsp::Limiter<float> limiter;
+    juce::AudioBuffer<float> lowBuf;
+    std::array<std::vector<float>, 2> lowDelay;
+    int lowDelayPos = 0, latencyInt = 0;
+    float lastSplit = -1.0f, smashEnv = 0.0f, smashGain = 1.0f, toneState[2] {};
     juce::dsp::IIR::Coefficients<float>::Ptr lowCutCoeffs, dipCoeffs;
     juce::AudioBuffer<float> oversampledBuffer;
     juce::AudioBuffer<float> delayBuffer;

@@ -20,6 +20,10 @@ namespace
         p.add(std::make_unique<APF>("dipFreq", "Mud Cut Freq", juce::NormalisableRange<float>(80.0f, 800.0f, 1.0f, 0.5f), 330.0f));
         p.add(std::make_unique<APF>("dipQ", "Mud Cut Q", juce::NormalisableRange<float>(0.3f, 4.0f, 0.01f, 0.5f), 1.0f));
         p.add(std::make_unique<APF>("thresh", "Threshold", juce::NormalisableRange<float>(10.0f, 100.0f, 0.1f), 100.0f));
+        p.add(std::make_unique<APF>("split", "Sub Split", juce::NormalisableRange<float>(0.0f, 200.0f, 1.0f), 0.0f));
+        p.add(std::make_unique<APF>("tapeTone", "Tape Tone", juce::NormalisableRange<float>(2000.0f, 20000.0f, 1.0f, 0.4f), 14000.0f));
+        p.add(std::make_unique<juce::AudioParameterChoice>("hpSlope", "HP Slope", juce::StringArray { "12 dB/oct", "24 dB/oct" }, 0));
+        p.add(std::make_unique<juce::AudioParameterBool>("limiter", "Output Limiter", true));
         p.add(std::make_unique<APF>("vucal", "VU Calibration", juce::NormalisableRange<float>(-24.0f, -4.0f, 0.1f), -10.0f));
         p.add(std::make_unique<APF>("output", "Output", juce::NormalisableRange<float>(0.0f, 150.0f, 0.1f), 100.0f));
         return p;
@@ -50,8 +54,17 @@ void BassSaucenerAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
     delayWrite = 0;
     outputSmoother.reset(sampleRate, 0.03);
     outputSmoother.setCurrentAndTargetValue(1.0f);
+    latencyInt = static_cast<int>(oversampling.getLatencyInSamples());
+    for (auto& d : lowDelay) d.assign((size_t) latencyInt + 1, 0.0f);
+    lowDelayPos = 0; lastSplit = -1.0f; smashEnv = 0.0f; smashGain = 1.0f; toneState[0] = toneState[1] = 0.0f;
+    lowBuf.setSize(2, samplesPerBlock, false, false, true);
+    {
+        const juce::dsp::ProcessSpec ps { sampleRate, (juce::uint32) samplesPerBlock, 2 };
+        splitter.prepare(ps); splitter.setType(juce::dsp::LinkwitzRileyFilterType::lowpass);
+        limiter.prepare(ps); limiter.setThreshold(-0.3f); limiter.setRelease(60.0f);
+    }
     setLatencySamples(static_cast<int>(oversampling.getLatencyInSamples()));
-    lowCutL.reset(); lowCutR.reset(); dipL.reset(); dipR.reset();
+    lowCutL.reset(); lowCutR.reset(); lowCutL2.reset(); lowCutR2.reset(); dipL.reset(); dipR.reset();
     updateFilters();
     lastFilterHp = parameters.getRawParameterValue("hp")->load();
     lastFilterDip = parameters.getRawParameterValue("dip")->load();
@@ -63,7 +76,7 @@ void BassSaucenerAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
         1
     };
     lowCutL.prepare(filterSpec);
-    lowCutR.prepare(filterSpec);
+    lowCutR.prepare(filterSpec); lowCutL2.prepare(filterSpec); lowCutR2.prepare(filterSpec);
     dipL.prepare(filterSpec);
     dipR.prepare(filterSpec);
 }
@@ -87,7 +100,7 @@ void BassSaucenerAudioProcessor::updateFilters()
     lowCutCoeffs = juce::dsp::IIR::Coefficients<float>::makeHighPass(currentSampleRate, hp, 0.7071f);
     dipCoeffs = juce::dsp::IIR::Coefficients<float>::makePeakFilter(currentSampleRate, parameters.getRawParameterValue("dipFreq")->load(), parameters.getRawParameterValue("dipQ")->load(), dbToGain(dip));
     lowCutL.coefficients = lowCutCoeffs;
-    lowCutR.coefficients = lowCutCoeffs;
+    lowCutR.coefficients = lowCutCoeffs; lowCutL2.coefficients = lowCutCoeffs; lowCutR2.coefficients = lowCutCoeffs;
     dipL.coefficients = dipCoeffs;
     dipR.coefficients = dipCoeffs;
 }
@@ -105,6 +118,46 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     inputPeakL.store(inL); inputPeakR.store(inR);
 
     // 8x oversampled preamp-style saturation. Threshold at 100% means full-scale clip ceiling.
+    const int nCh = juce::jmin(2, buffer.getNumChannels());
+    if (lowBuf.getNumSamples() < n) lowBuf.setSize(2, n, false, false, true);
+    // (1) SUB SPLIT: below the crossover the signal bypasses distortion (kept clean), above it gets processed.
+    const float splitHz = parameters.getRawParameterValue("split")->load();
+    const bool useSplit = splitHz >= 20.0f;
+    if (useSplit)
+    {
+        if (std::abs(splitHz - lastSplit) > 0.5f) { splitter.setCutoffFrequency(splitHz); lastSplit = splitHz; }
+        for (int i = 0; i < n; ++i)
+            for (int ch = 0; ch < nCh; ++ch)
+            {
+                float lo, hi;
+                splitter.processSample(ch, buffer.getReadPointer(ch)[i], lo, hi);
+                lowBuf.getWritePointer(ch)[i] = lo;
+                buffer.getWritePointer(ch)[i] = hi;
+            }
+    }
+    // (2) SMASH: linked-stereo soft compressor ahead of the tape saturation (threshold/ratio follow the TAPE knob)
+    {
+        const float tp = parameters.getRawParameterValue("tape")->load() * 0.01f;
+        if (tp > 0.001f)
+        {
+            const float thrDb = -4.0f - 20.0f * tp, ratio = 1.0f + 5.0f * tp;
+            const float atk = std::exp(-1.0f / (float) (currentSampleRate * 0.002));
+            const float rel = std::exp(-1.0f / (float) (currentSampleRate * 0.09));
+            const float makeupDb = -thrDb * (1.0f - 1.0f / ratio) * 0.45f;
+            for (int i = 0; i < n; ++i)
+            {
+                const float pk = juce::jmax(std::abs(left[i]), std::abs(right[i]));
+                smashEnv = pk > smashEnv ? atk * smashEnv + (1.0f - atk) * pk : rel * smashEnv + (1.0f - rel) * pk;
+                const float eDb = juce::Decibels::gainToDecibels(smashEnv, -80.0f);
+                const float over = eDb - thrDb;
+                float grDb = 0.0f;
+                if (over > 3.0f) grDb = over * (1.0f - 1.0f / ratio);                     // above knee
+                else if (over > -3.0f) { const float q = over + 3.0f; grDb = (1.0f - 1.0f / ratio) * q * q / 12.0f; } // soft knee
+                const float g = juce::Decibels::decibelsToGain(makeupDb - grDb);
+                left[i] *= g; right[i] *= g;
+            }
+        }
+    }
     juce::dsp::AudioBlock<float> block(buffer);
     auto osBlock = oversampling.processSamplesUp(block);
     const float drive = parameters.getRawParameterValue("drive")->load();
@@ -140,6 +193,31 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
         }
     }
     oversampling.processSamplesDown(block);
+    // tape tone: gentle one-pole roll-off that only engages with the tape stage
+    if (tape > 0.001f)
+    {
+        const float fc = parameters.getRawParameterValue("tapeTone")->load();
+        const float a = 1.0f - std::exp(-6.2831853f * fc / (float) currentSampleRate);
+        for (int i = 0; i < n; ++i)
+        {
+            toneState[0] += a * (left[i] - toneState[0]);  left[i] = toneState[0];
+            toneState[1] += a * (right[i] - toneState[1]); right[i] = toneState[1];
+        }
+    }
+    // recombine the clean sub, delayed by the oversampler latency so both paths stay phase-aligned
+    if (useSplit)
+        for (int i = 0; i < n; ++i)
+        {
+            for (int ch = 0; ch < nCh; ++ch)
+            {
+                float lo = lowBuf.getReadPointer(ch)[i];
+                auto& d = lowDelay[(size_t) ch];
+                const float delayed = latencyInt > 0 ? d[(size_t) lowDelayPos] : lo;
+                if (latencyInt > 0) d[(size_t) lowDelayPos] = lo;
+                buffer.getWritePointer(ch)[i] += delayed;
+            }
+            if (latencyInt > 0) lowDelayPos = (lowDelayPos + 1) % (latencyInt + 1);
+        }
 
     const float hp = parameters.getRawParameterValue("hp")->load();
     const float dip = parameters.getRawParameterValue("dip")->load();
@@ -154,6 +232,7 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
 
     // dsp::IIR::Filter exposes processSample()/process(), not processSamples().
     // Sample-wise processing keeps independent filter state for L and R channels.
+    const bool hp24 = (int) parameters.getRawParameterValue("hpSlope")->load() == 1;
     // DC blocker (~5 Hz): asymmetric tape stage and bias can leave DC that would eat headroom
     {
         const float R = 1.0f - 6.2831853f * 5.0f / (float) currentSampleRate;
@@ -167,10 +246,12 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     }
     for (int i = 0; i < n; ++i)
     {
-        left[i] = dipL.processSample(lowCutL.processSample(left[i]));
-        right[i] = dipR.processSample(lowCutR.processSample(right[i]));
+        float l0 = lowCutL.processSample(left[i]), r0 = lowCutR.processSample(right[i]);
+        if (hp24) { l0 = lowCutL2.processSample(l0); r0 = lowCutR2.processSample(r0); }
+        left[i] = dipL.processSample(l0);
+        right[i] = dipR.processSample(r0);
     }
-    lowCutL.snapToZero(); lowCutR.snapToZero();
+    lowCutL.snapToZero(); lowCutR.snapToZero(); lowCutL2.snapToZero(); lowCutR2.snapToZero();
     dipL.snapToZero(); dipR.snapToZero();
 
     // Fruity-Stereo-Enhancer-style stage: signed phase offset (+ = delay left, - = delay right),
@@ -213,6 +294,13 @@ void BassSaucenerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
         left[i] = (mid + side) * sGl * out;
         right[i] = (mid - side) * sGr * out;
         delayWrite = (delayWrite + 1) % bufSize;
+    }
+
+    if (parameters.getRawParameterValue("limiter")->load() > 0.5f)
+    {
+        juce::dsp::AudioBlock<float> ob(buffer);
+        juce::dsp::ProcessContextReplacing<float> ctx(ob);
+        limiter.process(ctx);
     }
 
     float outL = 0.0f, outR = 0.0f;

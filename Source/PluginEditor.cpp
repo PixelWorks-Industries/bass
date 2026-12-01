@@ -71,8 +71,8 @@ void KnobLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int w, i
 
 BassSaucenerAudioProcessorEditor::~BassSaucenerAudioProcessorEditor()
 {
-    presetBox.setLookAndFeel(nullptr); saveButton.setLookAndFeel(nullptr); invertBox.setLookAndFeel(nullptr); advButton.setLookAndFeel(nullptr);
-    for (auto* s : { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal }) s->setLookAndFeel(nullptr);
+    presetBox.setLookAndFeel(nullptr); saveButton.setLookAndFeel(nullptr); invertBox.setLookAndFeel(nullptr); slopeBox.setLookAndFeel(nullptr); limiterBtn.setLookAndFeel(nullptr); advButton.setLookAndFeel(nullptr);
+    for (auto* s : { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal, &split, &tapeTone }) s->setLookAndFeel(nullptr);
 }
 
 BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerAudioProcessor& p)
@@ -106,9 +106,9 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
         s.setColour(juce::Slider::rotarySliderOutlineColourId, juce::Colours::black);
         addAndMakeVisible(s);
     };
-    std::array<juce::Slider*, 13> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal };
-    const char* ids[] = { "drive", "distMix", "dip", "hp", "tape", "phase", "output", "pan", "sep", "dipFreq", "dipQ", "thresh", "vucal" };
-    const char* names[] = { "PREAMP", "DIST MIX", "MUD CUT", "HP CUT", "TAPE SMASH", "PHASE OFFSET", "OUTPUT", "PAN", "STEREO SEP", "MUD FREQ", "MUD Q", "THRESHOLD", "VU CAL" };
+    std::array<juce::Slider*, 15> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal, &split, &tapeTone };
+    const char* ids[] = { "drive", "distMix", "dip", "hp", "tape", "phase", "output", "pan", "sep", "dipFreq", "dipQ", "thresh", "vucal", "split", "tapeTone" };
+    const char* names[] = { "PREAMP", "DIST MIX", "MUD CUT", "HP CUT", "TAPE SMASH", "PHASE OFFSET", "OUTPUT", "PAN", "STEREO SEP", "MUD FREQ", "MUD Q", "THRESHOLD", "VU CAL", "SUB SPLIT", "TAPE TONE" };
     for (size_t i = 0; i < sliders.size(); ++i)
     {
         setup(*sliders[i]);
@@ -120,7 +120,7 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
         attachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, ids[i], *sliders[i]);
     }
 
-    for (auto* s : { &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal }) s->setLookAndFeel(&silverLnf);
+    for (auto* s : { &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal, &split, &tapeTone }) s->setLookAndFeel(&silverLnf);
     output.textFromValueFunction = [](double v) {
         return v <= 0.01 ? juce::String("-inf dB") : juce::String(20.0 * std::log10(v / 100.0), 1) + " dB"; };
     output.valueFromTextFunction = [](const juce::String& t) {
@@ -157,7 +157,7 @@ BassSaucenerAudioProcessorEditor::BassSaucenerAudioProcessorEditor(BassSaucenerA
     {
         advOpen = !advOpen;
         advButton.setButtonText(advOpen ? "ADVANCED  -" : "ADVANCED  +");
-        setSize(1000, advOpen ? 660 : 486);
+        setSize(1000, advOpen ? 790 : 486);
     };
     addAndMakeVisible(advButton);
 
@@ -236,7 +236,7 @@ void BassSaucenerAudioProcessorEditor::resized()
     presetBox.setBounds(32, 28, 150, 28);
     advButton.setBounds(192, 28, 120, 28);
     saveButton.setBounds(818, 28, 140, 28);
-    std::array<juce::Slider*, 13> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal };
+    std::array<juce::Slider*, 15> sliders { &drive, &distMix, &dip, &hp, &tape, &phase, &output, &pan, &sep, &dipFreq, &dipQ, &thresh, &vuCal, &split, &tapeTone };
     const int knobW = 92;
     for (int i = 0; i < 7; ++i)
     {
@@ -244,18 +244,23 @@ void BassSaucenerAudioProcessorEditor::resized()
         sliders[(size_t) i]->setBounds(x, 356, knobW, 100);
         labels[(size_t) i].setBounds(x - 8, 336, knobW + 16, 18);
     }
-    // advanced row: 6 knobs + phase-invert selector
-    for (int i = 7; i < 13; ++i)
+    // advanced rows: row 1 = 6 knobs + phase invert, row 2 = sub split, tape tone, HP slope, limiter
+    for (int i = 7; i < 15; ++i)
     {
-        const int x = 32 + (i - 7) * 132;
-        const bool v = advOpen;
-        sliders[(size_t) i]->setVisible(v); labels[(size_t) i].setVisible(v);
-        sliders[(size_t) i]->setBounds(x, 506, knobW, 100);
-        labels[(size_t) i].setBounds(x - 8, 486, knobW + 16, 18);
+        const int idx = i < 13 ? i - 7 : i - 13;
+        const int ry = i < 13 ? 0 : 140;
+        const int x = 32 + idx * 132;
+        sliders[(size_t) i]->setVisible(advOpen); labels[(size_t) i].setVisible(advOpen);
+        sliders[(size_t) i]->setBounds(x, 506 + ry, knobW, 100);
+        labels[(size_t) i].setBounds(x - 8, 486 + ry, knobW + 16, 18);
     }
     invertBox.setVisible(advOpen); invertLabel.setVisible(advOpen);
     invertLabel.setBounds(32 + 6 * 132 - 8, 486, knobW + 16, 18);
     invertBox.setBounds(32 + 6 * 132, 520, knobW, 28);
+    slopeBox.setVisible(advOpen); slopeLabel.setVisible(advOpen); limiterBtn.setVisible(advOpen);
+    slopeLabel.setBounds(32 + 2 * 132 - 8, 626, knobW + 16, 18);
+    slopeBox.setBounds(32 + 2 * 132, 660, knobW, 28);
+    limiterBtn.setBounds(32 + 3 * 132, 660, 150, 28);
 }
 
 void BassSaucenerAudioProcessorEditor::timerCallback()

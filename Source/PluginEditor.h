@@ -26,7 +26,12 @@ private:
     juce::Image advBack;
     juce::Typeface::Ptr geist;
     juce::Image background, logo, vuFace, knobImage, lampOn, lampOff;
-    juce::Slider drive, distMix, dip, hp, tape, phase, output, pan, sep, dipFreq, dipQ, thresh, vuCal;
+    juce::Slider drive, distMix, dip, hp, tape, phase, output, pan, sep, dipFreq, dipQ, thresh, vuCal, split, tapeTone;
+    juce::ComboBox slopeBox;
+    juce::Label slopeLabel;
+    juce::ToggleButton limiterBtn { "OUTPUT LIMITER" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> slopeAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> limiterAttach;
     juce::ComboBox invertBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> invertAttach;
     juce::TextButton advButton { "ADVANCED  +" };
@@ -35,8 +40,8 @@ private:
     juce::Label titleLabel;
     juce::ComboBox presetBox;
     juce::TextButton saveButton { "SAVE SLOT" };
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 13> attachments;
-    std::array<juce::Label, 13> labels;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 15> attachments;
+    std::array<juce::Label, 15> labels;
     float vuDb = -20.0f;
     void timerCallback() override;
     void drawKnob(juce::Graphics&, juce::Slider&, const juce::String&);
